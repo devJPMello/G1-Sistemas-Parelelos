@@ -1,0 +1,29 @@
+Execução rápida (duas máquinas na mesma LAN)
+============================================
+
+1) Instale Python 3.10+ (marque "tcl/tk" no instalador Windows para o Tkinter).
+
+2) No computador servidor, na pasta do projeto:
+   python servidor_leilao.py --host 0.0.0.0 --tcp-port 5500 --udp-port 5501
+   Abre a JANELA DO LEILOEIRO (cadastro, encerrar, acompanhamento) e o serviço de rede.
+
+   Testes automatizados (sem janela):
+   python servidor_leilao.py --no-gui --host 127.0.0.1 --tcp-port 5500 --udp-port 5501
+
+3) Anote o IP do servidor (ipconfig). Nos clientes, use esse IP no campo "Servidor".
+
+4) Em cada máquina compradora:
+   python cliente_leilao.py --host IP_DO_SERVIDOR --tcp-port 5500 --udp-server-port 5501
+
+5) Contas (usuarios.json): comprador1/comp1 … comprador4/comp4.
+
+6) Fluxo na defesa:
+   - Servidor: na janela que abriu, cadastrar item (duração, preço, etc.).
+   - Vários clientes compradores (até 4 contas prontas): conectar, acompanhar no servidor, dar lances.
+   - Servidor: encerrar pelo botão na janela (ou esperar o tempo); mostrar JSON em historico_leiloes/
+
+Criptografia (bônus)
+====================
+Mesma opção --cripto e mesma chave (chave_sessao.txt ou AUCTION_KEY) em servidor e clientes.
+
+Firewall: libere TCP 5500 e UDP 5501 no servidor se necessário.

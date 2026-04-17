@@ -1,0 +1,16 @@
+{
+  "closed_at": 1776467419.0096374,
+  "closed_by": "servidor",
+  "item_title": "Notebook usado",
+  "starting_price": 100.0,
+  "duration_sec": 300.0,
+  "winner": "comprador1",
+  "final_price": 5000.0,
+  "bids": [
+    {
+      "author": "comprador1",
+      "amount": 5000.0,
+      "ts": 1776467401.8411176
+    }
+  ]
+}
