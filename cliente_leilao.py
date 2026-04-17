@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Cliente comprador: conexão TCP, envio de lances e avisos mínimos (erros / seu lance aceito).
-Conexões, lances de todos e estado do leilão aparecem na janela do servidor (leiloeiro).
+Cliente comprador: conexão TCP, envio de lances e painel em tempo real
+(estado do leilão, lances de todos, alertas UDP opcionais).
 """
 from __future__ import annotations
 
@@ -74,14 +74,18 @@ class AuctionClientApp:
 
         ttk.Label(
             frm,
-            text="Quem entrou, os lances e o andamento do leilão ficam na janela do servidor. "
-            "Aqui só aparecem erros e a confirmação do seu próprio lance.",
+            text="Abaixo: situação atual do leilão e painel com lances de todos os compradores em tempo real.",
             wraplength=520,
         ).grid(row=r, column=0, columnspan=2, sticky="ew")
         r += 1
-        ttk.Label(frm, text="Avisos deste cliente").grid(row=r, column=0, columnspan=2, sticky="w")
+        self.var_status = tk.StringVar(value="Conecte-se para acompanhar o leilão ao vivo.")
+        ttk.Label(frm, textvariable=self.var_status, wraplength=520).grid(
+            row=r, column=0, columnspan=2, sticky="ew", pady=(4, 2)
+        )
         r += 1
-        self.txt_log = scrolledtext.ScrolledText(frm, height=10, width=72, state="disabled")
+        ttk.Label(frm, text="Painel (tempo real)").grid(row=r, column=0, columnspan=2, sticky="w")
+        r += 1
+        self.txt_log = scrolledtext.ScrolledText(frm, height=14, width=72, state="disabled")
         self.txt_log.grid(row=r, column=0, columnspan=2, sticky="nsew")
         frm.rowconfigure(r, weight=1)
         r += 1
@@ -102,6 +106,21 @@ class AuctionClientApp:
         self.txt_log.insert("end", text + "\n")
         self.txt_log.see("end")
         self.txt_log.configure(state="disabled")
+
+    def _update_status_bar(self, auc: Dict[str, Any]) -> None:
+        rem = auc.get("seconds_remaining")
+        if isinstance(rem, (int, float)) and auc.get("open"):
+            rem_s = f"{rem:.0f} s"
+        else:
+            rem_s = "—"
+        self.var_status.set(
+            f"Item: {auc.get('item_title') or '—'} | "
+            f"Preço atual: {auc.get('current_price')} | "
+            f"Líder: {auc.get('leader') or '—'} | "
+            f"Nº lances: {auc.get('bid_count')} | "
+            f"Leilão aberto: {auc.get('open')} | "
+            f"Tempo restante: {rem_s}"
+        )
 
     def _wrap(self, obj: Dict[str, Any]) -> str:
         if self.use_crypto:
@@ -239,6 +258,8 @@ class AuctionClientApp:
                     self._shutdown_local()
                     break
                 if item.startswith("__UDP__:"):
+                    payload = item[len("__UDP__:") :]
+                    self.log(f"[UDP] {payload}")
                     continue
                 msg = self._unwrap(item)
                 if msg is None:
@@ -315,7 +336,7 @@ class AuctionClientApp:
         mtype = msg.get("type")
         if mtype == "ok":
             txt = str(msg.get("message", ""))
-            if "Lance aceito" in txt:
+            if "Lance aceito" in txt or "Autenticado" in txt:
                 self.log(f"[OK] {txt}")
             if self._pending_auth:
                 self._pending_auth = False
@@ -325,20 +346,47 @@ class AuctionClientApp:
             if self._pending_auth:
                 self._auth_failed_disconnect(str(msg.get("message", "")))
         elif mtype == "state":
+            raw_auc = msg.get("auction")
+            auc: Dict[str, Any] = raw_auc if isinstance(raw_auc, dict) else {}
+            self._update_status_bar(auc)
+            bids = msg.get("bids", [])
+            rem = auc.get("seconds_remaining")
+            rem_s = f" | tempo ~{rem:.0f}s" if isinstance(rem, (int, float)) and auc.get("open") else ""
+            self.log(
+                f"[ESTADO] item={auc.get('item_title')} aberto={auc.get('open')} "
+                f"preço_atual={auc.get('current_price')} líder={auc.get('leader')} "
+                f"lances={auc.get('bid_count')}{rem_s}"
+            )
+            if isinstance(bids, list) and bids:
+                tail = bids[-12:]
+                self.log(
+                    "  Últimos lances: "
+                    + " | ".join(f"{b.get('author')}:{b.get('amount')}" for b in tail if isinstance(b, dict))
+                )
             if self._pending_auth:
                 self._pending_auth = False
                 self._enable_trading_buttons()
         elif mtype == "new_bid":
-            pass
+            by = msg.get("by")
+            amt = msg.get("amount")
+            self.log(f"[LANCE] {by} ofereceu {amt}")
+            self.var_status.set(
+                f"Último lance na rede: {by} → {amt} | "
+                "Detalhes completos no próximo [ESTADO] ou na barra após atualização."
+            )
         elif mtype == "auction_closed":
+            self.log(
+                f"[FIM] Vencedor={msg.get('winner')} valor={msg.get('price')} "
+                f"(motivo: {msg.get('closed_by', '')}) arquivo={msg.get('log_file')}"
+            )
             messagebox.showinfo(
                 "Leilão encerrado",
                 f"Vencedor: {msg.get('winner')}\nValor: {msg.get('price')}\n\n"
-                f"Detalhes e histórico: janela do servidor.\nArquivo: {msg.get('log_file')}",
+                f"Histórico completo no servidor.\nArquivo: {msg.get('log_file')}",
             )
             self.master.after(200, self._fechar_apos_leilao_encerrado)
         else:
-            pass
+            self.log(f"[MSG] {msg}")
 
     def on_bid(self) -> None:
         if self._pending_auth:
@@ -389,7 +437,9 @@ class AuctionClientApp:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Cliente comprador (lances); leilão visível no servidor.")
+    ap = argparse.ArgumentParser(
+        description="Cliente comprador: lances + painel em tempo real (estado, lances de todos, alertas UDP)."
+    )
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--tcp-port", type=int, default=5500)
     ap.add_argument("--udp-server-port", type=int, default=5501, help="Porta UDP do servidor (alertas).")

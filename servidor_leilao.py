@@ -240,7 +240,14 @@ class AuctionServer:
                 pass
 
     def _notify_new_bid(self, bid: Bid) -> None:
-        self._painel_event(f"[LANCE] {bid.author} → {bid.amount:.2f}")
+        with self.state_lock:
+            n_bids = len(self.state.bids)
+            cur = self.state.current_price
+            leader = self.state.leader
+        self._painel_event(
+            f"[LANCE] {bid.author} ofereceu {bid.amount:.2f} | "
+            f"preço atual do leilão: {cur:.2f} | líder: {leader or '—'} | total de lances: {n_bids}"
+        )
         msg = {
             "type": "new_bid",
             "by": bid.author,
@@ -381,9 +388,16 @@ class AuctionServer:
             user = msg.get("username")
             pwd = msg.get("password")
             if not isinstance(user, str) or not isinstance(pwd, str):
+                self._painel_event(
+                    f"[LOGIN] Credenciais mal-formadas de {client.addr[0]}:{client.addr[1]}."
+                )
                 self._send_error(client, "Credenciais inválidas.")
                 return
             if user == "admin":
+                self._painel_event(
+                    f"[LOGIN] Tentativa bloqueada: '{user}' (admin só na GUI local) "
+                    f"de {client.addr[0]}:{client.addr[1]}."
+                )
                 self._send_error(
                     client,
                     "O leiloeiro opera pela janela do próprio processo servidor. "
@@ -391,9 +405,14 @@ class AuctionServer:
                 )
                 return
             if not self.users:
+                self._painel_event("[LOGIN] Arquivo de usuários vazio ou ausente (nenhum login possível).")
                 self._send_error(client, "Arquivo de usuários vazio ou ausente.")
                 return
             if not _verify_user(self.users, user, pwd):
+                self._painel_event(
+                    f"[LOGIN] Falha de autenticação para usuário '{user}' "
+                    f"a partir de {client.addr[0]}:{client.addr[1]}."
+                )
                 self._send_error(client, "Falha de autenticação.")
                 return
             client.username = user
@@ -418,6 +437,9 @@ class AuctionServer:
             if host == "127.0.0.1":
                 host = "127.0.0.1"
             client.udp_endpoint = (host, port)
+            self._painel_event(
+                f"[UDP] Comprador '{client.username}' inscrito em alertas em {host}:{port}."
+            )
             self._send_ok(client, f"Inscrito em alertas UDP em {host}:{port}.")
             return
 
@@ -556,6 +578,7 @@ class AuctionServer:
                 conn.settimeout(None)
                 c = ClientConn(sock=conn, addr=addr)
                 print(f"[TCP] novo cliente {addr}")
+                self._painel_event(f"[TCP] Nova conexão de {addr[0]}:{addr[1]} (aguardando login).")
                 with self.clients_lock:
                     self.clients.append(c)
                 t = threading.Thread(target=self._client_loop, args=(c,), daemon=True)
@@ -588,6 +611,11 @@ class LeiloeiroPainel:
             wraplength=480,
         ).pack(anchor="w")
 
+        self.var_resumo = tk.StringVar(
+            value="Ao vivo: aguardando cadastro do item — aqui aparecem preço atual, líder e quantos compradores estão ligados."
+        )
+        ttk.Label(frm, textvariable=self.var_resumo, wraplength=640).pack(anchor="w", pady=(6, 2))
+
         box = ttk.LabelFrame(frm, text="Cadastrar / abrir leilão")
         box.pack(fill="x", pady=6)
         g = ttk.Frame(box, padding=4)
@@ -611,8 +639,9 @@ class LeiloeiroPainel:
 
         ttk.Label(
             frm,
-            text="Conexões, lances e andamento aparecem abaixo (título da janela resume item e tempo).",
-            wraplength=480,
+            text="Registro detalhado: quem conectou, login (sucesso ou falha), lances e encerramento. "
+            "A linha “Ao vivo” acima atualiza o melhor lance e o líder continuamente.",
+            wraplength=640,
         ).pack(anchor="w", pady=(8, 0))
         self.txt = scrolledtext.ScrolledText(frm, height=16, width=72, state="disabled")
         self.txt.pack(fill="both", expand=True)
@@ -665,6 +694,26 @@ class LeiloeiroPainel:
             rem_t = f" | restante ~{rem:.0f}s" if isinstance(rem, (int, float)) and st.get("open") else ""
             titulo = str(st.get("item_title") or "(sem item)")[:36]
             self.master.title(f"Leilão — {titulo} | aberto={st.get('open')} | TCP={ncli}{rem_t}")
+
+            item = str(st.get("item_title") or "").strip() or "(nenhum item cadastrado)"
+            aberto = bool(st.get("open"))
+            price = st.get("current_price")
+            leader = st.get("leader")
+            nb = st.get("bid_count", 0)
+            try:
+                price_s = f"{float(price):.2f}"
+            except (TypeError, ValueError):
+                price_s = str(price)
+            leader_s = str(leader) if leader else "—"
+            rem_live = ""
+            if isinstance(rem, (int, float)) and aberto:
+                rem_live = f" | tempo restante ~{rem:.0f} s"
+            lig_txt = "comprador ligado" if ncli == 1 else "compradores ligados"
+            self.var_resumo.set(
+                f"Ao vivo — «{item}» | leilão {'aberto' if aberto else 'fechado'} | "
+                f"melhor lance agora: {price_s} (líder: {leader_s}) | {nb} lance(s) | "
+                f"{ncli} {lig_txt}{rem_live}"
+            )
         except tk.TclError:
             return
         self.master.after(400, self._poll)
